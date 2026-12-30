@@ -1,0 +1,20 @@
+# Local run outputs & secrets
+*.env
+.env
+.env.*
+report.json
+*.report.json
+soak.jsonl
+*.jsonl
+runs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
