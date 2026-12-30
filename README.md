@@ -4,6 +4,8 @@
 ![Dependencies: none](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
+原理解析与自测指南：https://docs.stochedge.com/audits/gpt-pseudo-degradation
+
 零第三方依赖的单文件 Python 3 自检脚本，**重点排查 OpenAI `/v1/responses` 中转站网关与协议层导致的确定性“伪降智”**（协议退化、静默丢推理密文、隐形提示词注入、缓存失效、档位虚标与代理缓冲），同时排查 Token 虚报等计费异常。
 
 > **定位与边界**：本工具主攻**网关与协议层可复现的确定性问题**，不以检测底层号池/官方服务端的概率性软降级（如服务端暗降路由、行为指纹评测）为主要目标；如需观测晚高峰掉速、切号或降档波动，可配合内置的 `--mode soak` 跨时段抽检。
