@@ -125,19 +125,17 @@ def normalize_responses_url(base_url: str) -> str:
 
 
 def classify_error(status: int, headers: dict[str, str], body_text: str) -> str:
-    body_stripped = body_text.strip()
-    body_upper = body_stripped.upper()
+    body_upper = body_text.strip().upper()
     if status == 400 and "ENCRYPTED" in body_upper:
         return "invalid_encrypted_content_400"
+    if status == 400 and "CONTENT_POLICY" in body_upper:
+        return "content_policy_400"
+    if status == 400 and "QUOTA" in body_upper:
+        return "quota_400"
     if status == 429:
-        has_ra = any(k.lower() == "retry-after" for k in headers)
-        if not has_ra and body_stripped in ("Error", '"Error"', '{"error":"Error"}'):
-            return "risk_429"
         return "rate_limit_429"
     if "SERVER_IS_OVERLOADED" in body_upper:
         return "server_is_overloaded"
-    if status == 529:
-        return "overloaded_529"
     if 500 <= status <= 599:
         return f"http_{status}"
     if 400 <= status <= 499:
@@ -222,7 +220,10 @@ def post_responses_json(
                 "raw": raw[:1000],
             }
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        try:
+            raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        finally:
+            e.close()
         elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
         resp_headers = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         return {
@@ -402,7 +403,10 @@ def sse_responses(
                 },
             }
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        try:
+            raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        finally:
+            e.close()
         rh = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         return {
             "ok": False,
@@ -700,8 +704,12 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
             add_usage(totals, (rtamp.get("body") or {}).get("usage"))
         tamper_status = rtamp["status"]
         tamper_err_type = rtamp.get("error_type")
-        # Strictly accept HTTP 400/422 validation rejection; never treat 429/401/403/404 as ciphertext verification.
-        tamper_rejected = (not rtamp["ok"]) and (rtamp["status"] in (400, 422))
+        # Strictly accept HTTP 400/422 validation rejection; exclude rate-limit/auth/policy/quota errors.
+        tamper_rejected = (
+            (not rtamp["ok"])
+            and (rtamp["status"] in (400, 422))
+            and (tamper_err_type not in ("content_policy_400", "quota_400"))
+        )
         tamper_err = (rtamp.get("raw") or "")[:300] if not rtamp["ok"] else None
 
     if (not rt1["ok"]) or (not enc_val) or (not valid_rt_ok) or (not tamper_rejected):
@@ -738,12 +746,12 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
         f"{status_badge(v2, use_color)} [2/8] encrypted_content: "
         f"sse_done_len={len(sse_done_enc) if sse_done_enc else 0} "
         f"valid_rt={valid_rt_status} {tamper_note} "
-        f"rtok={rt1.get('reasoning_tokens', 0)} ans_410={ans_ok}",
+        f"rtok={rt1.get('reasoning_tokens', 0)} ans_ok={ans_ok}",
         flush=True,
     )
     if tamper_err and tamper_rejected:
         clean_err = tamper_err.replace("\n", " ")[:180]
-        print(f"       tamper 400 proof: {clean_err}", flush=True)
+        print(f"       tamper 400 detail: {clean_err}", flush=True)
 
     # 3. Hidden Prompt Injection & 3-Tier Token Slope
     tok_counts: dict[str, int | None] = {}
@@ -871,6 +879,7 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
 
     # 5. Function Call 2-Turn Roundtrip
     metric_val = str(random.randint(1111, 9999))
+    tool_cache_key = f"gpt-audit-tool-{secrets.token_hex(6)}"
     tools_def = [
         {
             "type": "function",
@@ -897,6 +906,7 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
             {
                 "model": args.model,
                 "store": False,
+                "prompt_cache_key": tool_cache_key,
                 "include": ["reasoning.encrypted_content"],
                 "reasoning": {"effort": "low"},
                 "input": prompt_t1,
@@ -934,6 +944,7 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
                 {
                     "model": args.model,
                     "store": False,
+                    "prompt_cache_key": tool_cache_key,
                     "reasoning": {"effort": "low"},
                     "input": t2_input,
                     "tools": tools_def,
@@ -1094,14 +1105,14 @@ def run_quick(args: argparse.Namespace, base_url: str, api_key: str) -> int:
     }
     extra_flag = ""
     if fake_stream and fake_reason:
-        extra_flag += f"({fake_reason})"
+        extra_flag += f"({fake_reason}, fast_gap={fast_gap_ratio*100:.0f}%)"
     if ultrafast_slow:
         extra_flag += " [ultrafast<180tok/s!]"
     print(
         f"{status_badge(v7, use_color)} [7/8] stream_and_tier: "
         f"tier={rsse.get('service_tier')} ttft={rsse.get('ttft_ms')}ms "
         f"text_tps={rsse.get('text_tps')} chunks={chunks} span={span_ms}ms "
-        f"fast_gap={fast_gap_ratio*100:.0f}% fake_stream={fake_stream}{extra_flag}",
+        f"fake_stream={fake_stream}{extra_flag}",
         flush=True,
     )
 
@@ -1448,7 +1459,7 @@ def run_soak(args: argparse.Namespace, base_url: str, api_key: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Self-check OpenAI /v1/responses relays for hidden degradation, ciphertext loss, prompt injection, and tier downgrades.",
+        description="Audit OpenAI /v1/responses relays for gateway & protocol-layer degradation (ciphertext loss, prompt injection, cache breaks, tier/stream buffering).",
     )
     p.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL") or os.environ.get("API_BASE_URL", ""), help="Relay base URL (or set OPENAI_BASE_URL).")
     p.add_argument("--model", default="gpt-6.2-sol", help="Target GPT model ID (default: gpt-6.2-sol).")
@@ -1457,7 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--expect-tier", default="", help="Optional expected returned service_tier to assert (fast normalizes to priority).")
     p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default="medium", help="Reasoning effort for check [2/8] and soak (default: medium).")
     p.add_argument("--cache-wait", type=float, default=5.0, help="Seconds between cache turn 1 and turn 2 (default: 5.0).")
-    p.add_argument("--haystack-blocks", type=int, default=140, help="Log lines per half for ~16k needle recall (0 to skip; default: 140).")
+    p.add_argument("--haystack-blocks", type=int, default=140, help="Log lines per half for ~10k needle recall (0 to skip; default: 140).")
     p.add_argument("--concurrency", type=int, default=3, help="Parallel SSE requests in check [8/8] (default: 3).")
     p.add_argument("--out", default="", help="Optional path to save full JSON report.")
     p.add_argument("--user-agent", default=DEFAULT_USER_AGENT, help=f"Custom HTTP User-Agent header (default: {DEFAULT_USER_AGENT}).")

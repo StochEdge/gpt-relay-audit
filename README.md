@@ -56,7 +56,7 @@ python3 gpt_audit.py --summarize-only --soak-log soak.jsonl
 | `3/8` | `prompt_injection` | 不传 `instructions` 连发短 / 中 / 长三档文本，算基础偏移量与 Token 斜率（基准增量 `156`） | `offset <= 40` 为裸透传；`~300` 通常为默认托管工具声明（如 `web_search`）；`> 500`（常见 `4,000–5,000+`）说明网关强注了默认提示词模板 |
 | `4/8` | `prompt_cache` | 按 GPT-6.2+ 规范将长前缀放进 `input[role=developer]` + 固定 `prompt_cache_key`，间隔 5 秒连发两轮测 `cached_tokens` 命中率 | `>= 70%` 为 `PASS`；`0%` 说明缓存未命中或每轮换号无粘性 |
 | `5/8` | `tool_roundtrip` | Function Call 2 轮往返（`function_call` → `function_call_output`） | 验证工具参数与返回值完整无损 |
-| `6/8` | `context_recall` | 默认 ~16K token 日志首 / 中 / 尾三处随机口令捞针（`--haystack-blocks 0` 可跳过） | 检查是否悄悄截断中间上下文 |
+| `6/8` | `context_recall` | 默认 ~10K token 日志首 / 中 / 尾三处随机口令捞针（`--haystack-blocks` 可调，`0` 可跳过） | 检查是否悄悄截断中间上下文 |
 | `7/8` | `stream_and_tier` | 低思考档（`effort: low`）测真实 SSE chunk 间隔分布、纯正文 `text_tps`、`service_tier`、缓冲假流式与 `ultrafast` 速度下限 | 除粗块倾泻（`chunks <= 3` 或 `span < 120ms`）外，还按档位物理上限与 TTFT/跨度比识别“长等待后集中倾泻小块”的代理缓冲；`ultrafast` 真流式但 `text_tps < 180` 会标 `WARN` |
 | `8/8` | `concurrency_burst` | 3 路并发流式短压测（`--concurrency` 可调） | 观察并发成功率、TTFT 波动与并发下是否掉档 |
 
@@ -73,7 +73,7 @@ python3 gpt_audit.py --summarize-only --soak-log soak.jsonl
 | `--expect-tier` | 空 | 可选，断言返回的 `service_tier`（`fast` 自动对齐 `priority`） |
 | `--effort` | `medium` | `[2/8]` 与 `soak` 的 `reasoning.effort` 档位 |
 | `--cache-wait` | `5.0` | `[4/8]` 两轮缓存间隔秒数 |
-| `--haystack-blocks` | `140` | `[6/8]` 长文半块行数（`0` 表示跳过） |
+| `--haystack-blocks` | `140` | `[6/8]` 长文半块行数（默认 ~10K tok，`0` 表示跳过） |
 | `--concurrency` | `3` | `[8/8]` 并发路数 |
 | `--user-agent` | `OpenAI/Python 2.0.0` | 自定义请求 `User-Agent` |
 | `--out` | 空 | 保存完整 JSON 报告路径 |
@@ -106,26 +106,28 @@ python3 -m unittest discover -s tests -v
 以 `gpt-6.2-sol`（`default` 档，2026-12-30 实测于 [StochEdge](https://www.stochedge.com)）为例：
 
 ```bash
-export OPENAI_BASE_URL="https://www.stochedge.com/v1"
+export OPENAI_BASE_URL="https://api.stochedge.com/v1"
 export OPENAI_API_KEY="sk-..."
 python3 gpt_audit.py --model gpt-6.2-sol --no-color
 ```
 
 ```text
-endpoint    : https://www.stochedge.com/v1/responses
+=== gpt-relay-audit v1.0.0 (quick) ===
+time_utc    : 2026-12-30T09:36:24Z
+endpoint    : https://api.stochedge.com/v1/responses
 model       : gpt-6.2-sol
 ------------------------------------------------------------------------
-[PASS] [1/8] native_responses: http=200 id=resp_ model=gpt-6.2-sol anchor=True kw=True zw=0 (3198.6ms)
-[PASS] [2/8] encrypted_content: sse_done_len=3192 valid_rt=200 tamper_http=400(rejected) rtok=78 ans_410=True
-       tamper 400 proof: {"error":{"code":"invalid_request","message":"请求参数有误或超出模型限制 (Invalid request)","param":"input","type":"invalid_request_error"}}
+[PASS] [1/8] native_responses: http=200 id=resp_ model=gpt-6.2-sol anchor=True kw=True zw=0 (3444.9ms)
+[PASS] [2/8] encrypted_content: sse_done_len=3192 valid_rt=200 tamper_http=400(rejected) rtok=75 ans_ok=True
+       tamper 400 detail: {"error":{"code":"invalid_request","message":"请求参数有误或超出模型限制 (Invalid request)","param":"input","type":"invalid_request_error"}}
 [PASS] [3/8] prompt_injection: vec=7/85/241 offset~=7.0 slope=1.0 (clean_zero_injection)
-[PASS] [4/8] prompt_cache: t1_in=1955 t2_cached=1952 ratio=99.8% (wait=5.0s)
+[PASS] [4/8] prompt_cache: t1_in=1958 t2_cached=1955 ratio=99.8% (wait=5.0s)
 [PASS] [5/8] tool_roundtrip: t1_ok=True call_valid=True t2_ok=True result_used=True
-[PASS] [6/8] context_recall: in_tok=10432 head=True mid=True tail=True
-[PASS] [7/8] stream_and_tier: tier=default ttft=2397.8ms text_tps=51.1 chunks=265 span=5267.1ms fast_gap=83% fake_stream=False
-[PASS] [8/8] concurrency_burst: 3/3 ok ttft_ms=[2063.5, 6624.6, 6513.5] tiers=['default']
+[PASS] [6/8] context_recall: in_tok=10430 head=True mid=True tail=True
+[PASS] [7/8] stream_and_tier: tier=default ttft=1836.3ms text_tps=51.7 chunks=261 span=5128.3ms fake_stream=False
+[PASS] [8/8] concurrency_burst: 3/3 ok ttft_ms=[2485.7, 3748.8, 3817.9] tiers=['default']
 ------------------------------------------------------------------------
-SUMMARY: PASS=8 WARN=0 FAIL=0 SKIP=0 | tokens(in=15588 cached=1952 out=795 reasoning=78)
+SUMMARY: PASS=8 WARN=0 FAIL=0 SKIP=0 | tokens(in=15567 cached=1955 out=764 reasoning=75)
 ```
 
 ## License

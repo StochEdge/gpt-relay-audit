@@ -120,7 +120,7 @@ class TestMockRelayE2E(unittest.TestCase):
                 seen_uas.add(self.headers.get("User-Agent"))
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 inp = req.get("input")
-                if req.get("include") == ["reasoning.encrypted_content"] and req.get("prompt_cache_key"):
+                if req.get("include") == ["reasoning.encrypted_content"] and str(req.get("prompt_cache_key", "")).startswith("gpt-audit-enc-"):
                     enc_keys.append(req["prompt_cache_key"])
                 if isinstance(inp, list):
                     for it in inp:
@@ -189,6 +189,7 @@ class TestMockRelayE2E(unittest.TestCase):
                 self.assertNotIn("sk-mock", rep.read_text(encoding="utf-8"))
         finally:
             srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
